@@ -1,0 +1,69 @@
+name: Build apps
+
+# Builds the stand-alone apps (no Python needed) for macOS and Windows.
+# Runs when a version tag such as v1.0.0 is pushed, or manually from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            asset: QuizBuzzer-macOS-AppleSilicon.zip
+          - os: macos-15-intel
+            asset: QuizBuzzer-macOS-Intel.zip
+          - os: windows-latest
+            asset: QuizBuzzer-Windows.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --noconfirm --windowed --name "Quiz Buzzer" --add-data "static:static" buzzer.py
+          # smoke test: start the packaged app without its window and fetch the phone page
+          "dist/Quiz Buzzer.app/Contents/MacOS/Quiz Buzzer" --no-gui --no-browser &
+          sleep 5
+          curl -fsS http://127.0.0.1:8000/ | grep -q buzz
+          curl -fsS http://127.0.0.1:8000/qrcode.js > /dev/null
+          kill %1
+          ditto -c -k --keepParent "dist/Quiz Buzzer.app" "${{ matrix.asset }}"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name QuizBuzzer --add-data "static;static" buzzer.py
+          $p = Start-Process -FilePath dist\QuizBuzzer.exe -ArgumentList "--no-gui","--no-browser" -PassThru
+          Start-Sleep -Seconds 8
+          $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8000/
+          if ($r.Content -notmatch "buzz") { throw "phone page not served" }
+          Stop-Process -Id $p.Id -Force
+          Compress-Archive -Path dist\QuizBuzzer.exe -DestinationPath "${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" "${{ matrix.asset }}" --clobber

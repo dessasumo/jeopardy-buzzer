@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>באזר לחידון</title>
+<style>
+  :root { --bg:#0b1446; --panel:#16226b; --gold:#ffcc33; --text:#f4f6ff; --muted:#9aa6dd; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+         display:flex; flex-direction:column; overscroll-behavior:none; user-select:none; -webkit-user-select:none; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px 18px; background:var(--panel); }
+  #teamName { font-size:1.25rem; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #score { font-size:1.25rem; font-weight:700; color:var(--gold); white-space:nowrap; }
+  main { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:26px; padding:20px; text-align:center; }
+  #buzz { width:min(72vw,52vh); height:min(72vw,52vh); border-radius:50%; border:10px solid rgba(255,255,255,.18);
+          font:inherit; font-size:clamp(1.6rem,8vw,3rem); font-weight:800; color:#fff; background:#3a4170;
+          touch-action:manipulation; transition:transform .06s, background .15s; }
+  #status { font-size:1.35rem; min-height:3.4em; max-width:22em; line-height:1.35; }
+  body[data-s=go]   #buzz { background:radial-gradient(circle at 35% 30%,#ff6b6b,#d40d1a); box-shadow:0 0 0 0 rgba(255,60,60,.7); animation:pulse 1s infinite; }
+  body[data-s=go]   #buzz:active { transform:scale(.95); }
+  body[data-s=win]  #buzz { background:radial-gradient(circle at 35% 30%,#6dff9b,#0a9a3c); border-color:var(--gold); }
+  body[data-s=win]  { background:#06361a; }
+  body[data-s=lost] #buzz, body[data-s=out] #buzz, body[data-s=wait] #buzz, body[data-s=off] #buzz { opacity:.55; }
+  body[data-s=mine] #buzz { background:#1d4fd8; border-color:var(--gold); font-size:clamp(1.3rem,6.5vw,2.4rem); }
+  @keyframes pulse { 70% { box-shadow:0 0 0 28px rgba(255,60,60,0); } 100% { box-shadow:0 0 0 0 rgba(255,60,60,0); } }
+  #join { display:flex; flex-direction:column; gap:16px; width:min(92vw,24em); }
+  #join h1 { margin:0 0 6px; color:var(--gold); font-size:2rem; }
+  #join input { font:inherit; font-size:1.3rem; padding:14px; border-radius:12px; border:2px solid #3b4aa8; background:#0e1a5a; color:var(--text); text-align:center; user-select:text; -webkit-user-select:text; }
+  #join button { font:inherit; font-size:1.3rem; font-weight:700; padding:14px; border-radius:12px; border:0; background:var(--gold); color:#1a1a1a; }
+  #err { color:#ff9c9c; min-height:1.4em; }
+  #leave { background:none; border:0; color:var(--muted); font:inherit; font-size:.95rem; text-decoration:underline; padding:14px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body data-s="off">
+<header id="bar" hidden><span id="teamName"></span><span id="score"></span></header>
+<main>
+  <form id="join" hidden>
+    <h1>באזר לחידון</h1>
+    <input id="name" maxlength="24" autocomplete="off" placeholder="שם הקבוצה" required>
+    <button type="submit">הצטרפות</button>
+    <div id="err"></div>
+  </form>
+  <div id="play" hidden>
+    <button id="buzz" type="button">באזר</button>
+  </div>
+  <div id="status" hidden></div>
+  <button id="leave" type="button" hidden>החלפת קבוצה</button>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'quiz-buzzer-team';
+let me = null, st = null, connected = false, es = null, rejoining = false, lastState = '';
+
+function load() { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } }
+function save(v) { try { v ? localStorage.setItem(KEY, JSON.stringify(v)) : localStorage.removeItem(KEY); } catch (e) {} }
+
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'שגיאה');
+  return j;
+}
+
+async function join(name, token) {
+  const j = await post('/api/join', { name, token: token || '' });
+  me = { id: j.id, token: j.token, name: j.name };
+  save(me);
+  connect();
+  render();
+}
+
+function forget(msg) {
+  me = null; st = null; save(null);
+  if (es) { es.close(); es = null; }
+  $('err').textContent = msg || '';
+  render();
+}
+
+function connect() {
+  if (es) es.close();
+  es = new EventSource('/events?token=' + encodeURIComponent(me.token));
+  es.onopen = () => { connected = true; render(); };
+  es.onerror = () => { connected = false; render(); };   // the browser reconnects by itself
+  es.onmessage = e => {
+    st = JSON.parse(e.data); connected = true;
+    if (me && !st.teams.some(t => t.id === me.id) && !rejoining) {
+      // server restarted or the host removed us: try to come back under the same name
+      rejoining = true;
+      const old = me;
+      join(old.name, old.token).catch(err => forget(err.message)).finally(() => { rejoining = false; });
+      return;
+    }
+    render();
+  };
+}
+
+function render() {
+  const inGame = !!me;
+  $('join').hidden = inGame;
+  $('bar').hidden = $('play').hidden = $('status').hidden = $('leave').hidden = !inGame;
+  if (!inGame) { document.body.dataset.s = 'off'; return; }
+
+  const t = st && st.teams.find(x => x.id === me.id);
+  $('teamName').textContent = t ? t.name : me.name;
+  $('score').textContent = t ? t.score + ' נק׳' : '';
+  let s, label, text;
+  const name = id => { const x = st.teams.find(y => y.id === id); return x ? x.name : ''; };
+  if (!connected || !st || !t) { s = 'off'; label = '…'; text = 'מתחבר לשרת…'; }
+  else if (st.phase === 'armed' && st.lockedOut.includes(me.id)) { s = 'out'; label = 'נעול'; text = 'כבר עניתם על השאלה הזו – הבאזר פתוח לקבוצות האחרות'; }
+  else if (st.phase === 'armed') { s = 'go'; label = 'לחצו!'; text = 'תשובה שגויה – הבאזר פתוח! לחצו כדי לענות'; }
+  else if (st.phase === 'locked' && st.winner === me.id) { s = 'win'; label = 'ראשונים!'; text = 'לחצתם ראשונים – רשות המענה שלכם'; }
+  else if (st.phase === 'locked') { s = 'lost'; label = 'נעול'; text = 'הקבוצה "' + name(st.winner) + '" לחצה ראשונה'; }
+  else if (st.turn === me.id) { s = 'mine'; label = 'התור שלכם'; text = 'עכשיו תורכם לענות – אין צורך בבאזר'; }
+  else { s = 'wait'; label = 'המתינו'; text = 'התור של "' + name(st.turn) + '". אם יטעו – הבאזר ייפתח, היו מוכנים!'; }
+
+  if (s === 'win' && lastState !== 'win' && navigator.vibrate) navigator.vibrate([150, 80, 150]);
+  lastState = s;
+  document.body.dataset.s = s;
+  $('buzz').textContent = label;
+  $('buzz').disabled = s !== 'go';
+  $('status').textContent = text;
+}
+
+// pointerdown (not click) so the press registers the instant the finger lands
+$('buzz').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (!me || document.body.dataset.s !== 'go') return;
+  $('buzz').disabled = true;
+  post('/api/buzz', { token: me.token }).catch(() => {});
+});
+
+$('join').addEventListener('submit', e => {
+  e.preventDefault();
+  $('err').textContent = '';
+  join($('name').value.trim()).catch(err => { $('err').textContent = err.message; });
+});
+
+$('leave').addEventListener('click', () => { if (confirm('לצאת מהקבוצה ולהירשם מחדש?')) forget(''); });
+
+// when the phone wakes up, make sure the live connection is back
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && me && (!es || es.readyState === 2)) connect();
+});
+
+me = load();
+if (me && me.token) join(me.name, me.token).catch(err => forget(err.message));
+render();
+</script>
+</body>
+</html>
