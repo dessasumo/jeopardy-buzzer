@@ -229,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._file("host.html", "text/html; charset=utf-8")
                 else:
                     self._send(403, "<meta charset=utf-8><body dir=rtl style='font-family:sans-serif;padding:2em'>"
-                                    "מסך המנחה נפתח רק דרך הכפתור Open host screen בחלון Quiz Buzzer.",
+                                    "מסך המנחה זמין רק בחלון התוכנה Quiz Buzzer.",
                                "text/html; charset=utf-8")
             elif u.path == "/qrcode.js":
                 self._file("qrcode.js", "application/javascript; charset=utf-8")
@@ -438,6 +438,41 @@ def control_window(server, host_url):
     root.mainloop()
 
 
+def native_window(host_url, selftest=None):
+    """
+    Show the host screen in the app's own window (needs the `pywebview` package, which the
+    packaged apps include). Returns True when the window was shown and has been closed.
+    With `selftest`, loads the page, writes "OK <page title>" to that file and closes (used by the build).
+    """
+    import webview                              # ImportError -> caller falls back to the browser
+
+    class Api:
+        def toggle_fullscreen(self):
+            window.toggle_fullscreen()
+
+    window = webview.create_window("Quiz Buzzer", host_url + "&app=1", js_api=Api(),
+                                   width=1280, height=860, min_size=(900, 600))
+
+    def run_selftest():
+        result = "FAIL page did not load"
+        try:
+            if window.events.loaded.wait(40):
+                time.sleep(2)
+                result = "OK %s | teams=%s" % (window.evaluate_js("document.title"),
+                                               window.evaluate_js("document.getElementById('count').textContent"))
+        except Exception as e:
+            result = "FAIL %r" % (e,)
+        with open(selftest, "w", encoding="utf-8") as f:
+            f.write(result)
+        window.destroy()
+
+    if selftest:
+        webview.start(run_selftest)
+    else:
+        webview.start()
+    return True
+
+
 def main():
     if sys.stdout is None:                      # windowed app: there is no console to print to
         sys.stdout = sys.stderr = open(os.devnull, "w")
@@ -466,22 +501,46 @@ def main():
         print(" WARNING: no network found - connect to Wi-Fi and restart.")
     print(" Stop: close the Quiz Buzzer window, or press Ctrl+C here")
     print("=" * 60, flush=True)
-    if "--no-browser" not in sys.argv:
-        threading.Timer(0.6, lambda: webbrowser.open(host_url)).start()
+    args = sys.argv[1:]
+    selftest = args[args.index("--selftest") + 1] if "--selftest" in args else None
+    open_browser = "--no-browser" not in args
 
-    if "--no-gui" not in sys.argv:
+    if "--no-gui" in args:
+        if open_browser and "--browser" in args:
+            threading.Timer(0.6, lambda: webbrowser.open(host_url)).start()
         try:
-            import tkinter  # noqa: F401
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            try:
-                control_window(server, host_url)
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nStopped.")
+        return
+
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    # 1. the host screen in the app's own window
+    if "--browser" not in args:
+        try:
+            if native_window(host_url, selftest):
                 return
-            except tkinter.TclError:            # no display available: fall back to the terminal
-                server.shutdown()
-        except ImportError:
-            pass
+        except Exception as e:                  # no web-view on this computer: fall back to the browser
+            print(" Could not open the app window (%s); using the browser instead." % e, flush=True)
+        if selftest:
+            sys.exit("selftest: the app window did not open")
+
+    # 2. fallback: the host screen in the default browser, plus a small control window
+    if open_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(host_url)).start()
     try:
-        server.serve_forever()
+        import tkinter
+        try:
+            control_window(server, host_url)
+            return
+        except tkinter.TclError:
+            pass
+    except ImportError:
+        pass
+    try:                                        # 3. no display at all: keep serving from the terminal
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
         print("\nStopped.")
 

@@ -65,6 +65,8 @@
   #altList { display:flex; flex-direction:column; gap:6px; margin:8px 0 12px; }
   #altList button { direction:ltr; font-weight:500; font-size:.9rem; background:var(--tile); border:1px solid var(--line); padding:6px 8px; }
   #altList button.on { border-color:var(--gold); color:var(--gold); font-weight:700; }
+  #ask { position:fixed; inset:0; background:rgba(4,8,40,.75); display:flex; align-items:center; justify-content:center; z-index:10; }
+  #askBox { display:grid; gap:18px; text-align:center; font-size:1.2rem; max-width:90vw; border:1px solid var(--line); }
   .hint { color:var(--muted); font-size:.9rem; text-align:center; line-height:1.5; }
   #conn { text-align:center; color:#ff9c9c; min-height:1.3em; font-size:.9rem; }
 </style>
@@ -101,6 +103,7 @@
         <h2>לוח הניקוד (<span id="count">0</span> קבוצות)</h2>
         <div class="row">
           <button class="ghost" id="zero">איפוס ניקוד</button>
+          <button class="ghost" id="fullscreen" hidden>מסך מלא</button>
           <button class="ghost" id="toggleQr">הסתרת קוד ההצטרפות</button>
         </div>
       </div>
@@ -120,6 +123,13 @@
     <div class="hint">הטלפונים צריכים להיות מחוברים<br>לאותה רשת Wi-Fi כמו המחשב הזה.<br><br>סדר התורות הוא סדר ההרשמה.</div>
     <div id="conn"></div>
   </aside>
+</div>
+
+<div id="ask" hidden>
+  <div class="card" id="askBox">
+    <div id="askText"></div>
+    <div class="row"><button class="bad" id="askYes">אישור</button><button class="ghost" id="askNo">ביטול</button></div>
+  </div>
 </div>
 
 <script src="/qrcode.js"></script>
@@ -163,11 +173,23 @@ $('correct').onclick = () => act('correct', { points: pts });
 $('wrong').onclick = () => act('wrong', { points: pts, penalty: $('penalty').checked, reopen: $('reopen').checked });
 $('skip').onclick = () => act('next');
 $('nobody').onclick = () => act('next');
-$('zero').onclick = () => { if (confirm('לאפס את הניקוד של כל הקבוצות?')) act('zero'); };
+$('zero').onclick = () => ask('לאפס את הניקוד של כל הקבוצות?', () => act('zero'));
 $('toggleQr').onclick = () => {
   const off = $('wrap').classList.toggle('noqr');
   $('toggleQr').textContent = off ? 'הצגת קוד ההצטרפות' : 'הסתרת קוד ההצטרפות';
 };
+
+// in-page confirmation (works the same in the app window and in a browser)
+let askFn = null;
+function ask(text, fn) { $('askText').textContent = text; askFn = fn; $('ask').hidden = false; }
+$('askYes').onclick = () => { $('ask').hidden = true; if (askFn) askFn(); askFn = null; };
+$('askNo').onclick = () => { $('ask').hidden = true; askFn = null; };
+
+// inside the app window: a full-screen button for projecting
+window.addEventListener('pywebviewready', () => {
+  $('fullscreen').hidden = false;
+  $('fullscreen').onclick = () => window.pywebview.api.toggle_fullscreen();
+});
 
 function render() {
   if (!st) return;
@@ -212,7 +234,7 @@ function render() {
       mk('+', '', 'הוספת ' + pts + ' נקודות', () => act('score', { team: t.id, points: pts })),
       mk('−', '', 'הורדת ' + pts + ' נקודות', () => act('score', { team: t.id, points: -pts })),
       mk('תור', '', 'העברת התור לקבוצה הזו', () => act('turn', { team: t.id })),
-      mk('✕', 'x', 'הסרת הקבוצה', () => { if (confirm('להסיר את הקבוצה "' + t.name + '"?')) act('remove', { team: t.id }); }));
+      mk('✕', 'x', 'הסרת הקבוצה', () => ask('להסיר את הקבוצה "' + t.name + '"?', () => act('remove', { team: t.id }))));
     li.append(el('nm', (top > 0 && t.score === top ? '👑 ' : '') + t.name), el('sc', t.score), el('tag', tag), ctl);
     ul.appendChild(li);
   });

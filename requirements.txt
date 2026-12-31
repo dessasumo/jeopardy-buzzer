@@ -1,0 +1,2 @@
+# Only needed for the app window; without it the host screen opens in the browser.
+pywebview>=5,<7

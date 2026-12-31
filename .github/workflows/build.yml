@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pyinstaller
+      - run: pip install pyinstaller -r requirements.txt
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
@@ -40,6 +40,10 @@ jobs:
           curl -fsS http://127.0.0.1:8000/ | grep -q buzz
           curl -fsS http://127.0.0.1:8000/qrcode.js > /dev/null
           kill %1
+          # self-test: open the real app window, load the host screen in it, and close
+          perl -e 'alarm 120; exec @ARGV' "dist/Quiz Buzzer.app/Contents/MacOS/Quiz Buzzer" --selftest "$PWD/selftest.txt"
+          cat selftest.txt; echo
+          grep -q "^OK" selftest.txt
           ditto -c -k --keepParent "dist/Quiz Buzzer.app" "${{ matrix.asset }}"
 
       - name: Build (Windows)
@@ -52,6 +56,11 @@ jobs:
           $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8000/
           if ($r.Content -notmatch "buzz") { throw "phone page not served" }
           Stop-Process -Id $p.Id -Force
+          # self-test: open the real app window, load the host screen in it, and close
+          $t = Start-Process -FilePath dist\QuizBuzzer.exe -ArgumentList "--selftest","$PWD\selftest.txt" -PassThru
+          if (-not $t.WaitForExit(120000)) { Stop-Process -Id $t.Id -Force; throw "self-test timed out" }
+          Get-Content selftest.txt -Encoding UTF8
+          if (-not (Select-String -Path selftest.txt -Pattern "^OK" -Quiet)) { throw "app window self-test failed" }
           Compress-Archive -Path dist\QuizBuzzer.exe -DestinationPath "${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v4
