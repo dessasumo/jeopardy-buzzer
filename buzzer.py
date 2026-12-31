@@ -42,7 +42,7 @@ removed_tokens = set()
 subscribers = set() # one queue per open event stream
 game = {"phase": "turn", "turn": None, "winner": None, "lockedOut": [], "buzzMs": None,
         "armedAt": 0.0, "seq": 0, "colorIdx": 0}
-info = {"joinUrl": ""}
+info = {"joinUrl": "", "urls": []}   # urls: every address phones might reach, best guess first
 
 
 def snapshot():
@@ -308,15 +308,110 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def lan_ip():
+VIRTUAL_IFACES = ("lo", "utun", "tun", "tap", "ppp", "ipsec", "bridge", "vmnet", "vnic", "vmenet",
+                  "awdl", "llw", "anpi", "ap", "gif", "stf", "docker", "veth", "virbr", "br-", "zt", "tailscale", "wg")
+
+
+def _run(cmd):
+    import subprocess
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000        # no console window flashing in the packaged app
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=5, **kw).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def parse_ifconfig(text):
+    """[(interface, ipv4)] from `ifconfig` output, skipping VPN / virtual-machine / loopback interfaces."""
+    import re
+    out, name, skip = [], "", True
+    for line in text.splitlines():
+        m = re.match(r"^([A-Za-z0-9_.\-]+):? ", line)
+        if m and not line[0].isspace():
+            name = m.group(1)
+            skip = name.lower().startswith(VIRTUAL_IFACES) or "POINTOPOINT" in line or "LOOPBACK" in line
+            continue
+        m = re.match(r"^\s+inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", line)
+        if m and not skip:
+            out.append((name, m.group(1)))
+    return out
+
+
+def parse_ipconfig(text):
+    """IPv4 addresses from Windows `ipconfig` output (works in any display language)."""
+    import re
+    ips = []
+    for line in text.splitlines():
+        m = re.search(r":\s*(\d+\.\d+\.\d+\.\d+)\s*(?:\(.*\))?\s*$", line)
+        if m and ("IPv4" in line or "IP Address" in line):   # address lines only, not masks or gateways
+            ips.append(m.group(1))
+    return ips
+
+
+def _route_ip(target):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(("10.255.255.255", 1))   # no packet is sent; just picks the outgoing interface
+        s.connect((target, 1))                  # no packet is sent; just asks which interface would be used
         return s.getsockname()[0]
     except OSError:
-        return "127.0.0.1"
+        return None
     finally:
         s.close()
+
+
+def _usable(ip):
+    return bool(ip) and not ip.startswith(("127.", "169.254.", "0."))
+
+
+def _private(ip):
+    p = ip.split(".")
+    return ip.startswith(("10.", "192.168.")) or (p[0] == "172" and 16 <= int(p[1]) <= 31)
+
+
+def lan_ips():
+    """
+    Addresses of this computer that phones on the same Wi-Fi can reach, most likely first.
+
+    A computer often has several addresses (Wi-Fi, VPN, virtual machines). Asking only "which
+    interface leads to the internet" can return a VPN or virtual address that phones cannot reach,
+    so real network interfaces are listed first, and the remaining guesses are kept as alternatives.
+    """
+    default = _route_ip("8.8.8.8")
+    real = []                                   # addresses on physical-looking interfaces
+    if os.name == "nt":
+        real = [("", ip) for ip in parse_ipconfig(_run(["ipconfig"]))]
+    else:
+        text = ""
+        for cmd in ("/sbin/ifconfig", "ifconfig"):
+            text = _run([cmd])
+            if text:
+                break
+        real = parse_ifconfig(text)
+    real = [(n, ip) for n, ip in real if _usable(ip)]
+
+    def rank(item):
+        name, ip = item
+        return (0 if _private(ip) else 1,       # home / campus Wi-Fi and hotspots use private ranges
+                0 if ip == default else 1,      # the interface that leads to the internet
+                0 if name == "en0" else 1)      # Wi-Fi on most Macs
+    ordered = [ip for _, ip in sorted(real, key=rank)]
+
+    extras = [default]
+    try:
+        extras += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    for ip in extras:
+        if _usable(ip) and ip not in ordered:
+            ordered.append(ip)
+    seen, result = set(), []
+    for ip in ordered:
+        if ip not in seen:
+            seen.add(ip)
+            result.append(ip)
+    return result or ["127.0.0.1"]
 
 
 def control_window(server, host_url):
@@ -332,6 +427,8 @@ def control_window(server, host_url):
     url.insert(0, info["joinUrl"])
     url.configure(state="readonly")
     url.pack(**pad)
+    if len(info["urls"]) > 1:
+        tk.Label(root, text="If phones cannot open it, try:  " + "   ".join(info["urls"][1:]), fg="#666").pack(**pad)
     if info["joinUrl"].startswith("http://127."):
         tk.Label(root, text="No network found - connect to Wi-Fi and restart.", fg="#c00").pack(**pad)
     tk.Button(root, text="Open host screen", font=("Helvetica", 14),
@@ -354,12 +451,16 @@ def main():
             continue
     if server is None:
         sys.exit("Could not open a port between 8000 and 8019.")
-    ip = lan_ip()
-    info["joinUrl"] = "http://%s:%d/" % (ip, port)
+    ips = lan_ips()
+    ip = ips[0]
+    info["urls"] = ["http://%s:%d/" % (x, port) for x in ips]
+    info["joinUrl"] = info["urls"][0]
     host_url = "http://localhost:%d/host?key=%s" % (port, HOST_KEY)
     print("=" * 60)
     print(" Quiz Buzzer is running")
     print(" Teams join (same Wi-Fi):  " + info["joinUrl"])
+    for alt in info["urls"][1:]:
+        print("   if that does not open, try: " + alt)
     print(" Host screen (this computer): " + host_url)
     if ip.startswith("127."):
         print(" WARNING: no network found - connect to Wi-Fi and restart.")

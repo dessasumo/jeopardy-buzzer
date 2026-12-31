@@ -62,6 +62,9 @@
   #joinUrl { font-size:1.2rem; font-weight:700; color:var(--gold); direction:ltr; word-break:break-all; text-align:center; margin:10px 0; }
   #qr { background:#fff; border-radius:12px; padding:8px; width:100%; max-width:240px; aspect-ratio:1; margin:12px auto 0; }
   #qr svg { width:100%; height:100%; display:block; }
+  #altList { display:flex; flex-direction:column; gap:6px; margin:8px 0 12px; }
+  #altList button { direction:ltr; font-weight:500; font-size:.9rem; background:var(--tile); border:1px solid var(--line); padding:6px 8px; }
+  #altList button.on { border-color:var(--gold); color:var(--gold); font-weight:700; }
   .hint { color:var(--muted); font-size:.9rem; text-align:center; line-height:1.5; }
   #conn { text-align:center; color:#ff9c9c; min-height:1.3em; font-size:.9rem; }
 </style>
@@ -110,6 +113,10 @@
     <h2 style="text-align:center">הצטרפות מהטלפון</h2>
     <div id="qr"></div>
     <div id="joinUrl"></div>
+    <div id="alts" hidden>
+      <div class="hint">הטלפונים לא מצליחים לפתוח? נסו כתובת אחרת של המחשב:</div>
+      <div id="altList"></div>
+    </div>
     <div class="hint">הטלפונים צריכים להיות מחוברים<br>לאותה רשת Wi-Fi כמו המחשב הזה.<br><br>סדר התורות הוא סדר ההרשמה.</div>
     <div id="conn"></div>
   </aside>
@@ -215,9 +222,24 @@ const es = new EventSource('/events');
 es.onmessage = e => { st = JSON.parse(e.data); $('conn').textContent = ''; render(); };
 es.onerror = () => { $('conn').textContent = 'אין חיבור לשרת – ודאו שחלון השרת פתוח'; };
 
+// the join address and its QR code; if the computer has several addresses the host can switch between them
+function showJoin(url, urls) {
+  $('joinUrl').textContent = url;
+  try { const q = qrcode(0, 'M'); q.addData(url); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); } catch (e) {}
+  $('alts').hidden = urls.length < 2;
+  $('altList').textContent = '';
+  urls.forEach(u => {
+    const b = document.createElement('button');
+    b.textContent = u; b.classList.toggle('on', u === url);
+    b.onclick = () => { try { localStorage.setItem('quiz-buzzer-join', u); } catch (e) {} showJoin(u, urls); };
+    $('altList').appendChild(b);
+  });
+}
 fetch('/api/info?key=' + encodeURIComponent(KEY)).then(r => r.json()).then(i => {
-  $('joinUrl').textContent = i.joinUrl;
-  try { const q = qrcode(0, 'M'); q.addData(i.joinUrl); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); } catch (e) {}
+  const urls = i.urls && i.urls.length ? i.urls : [i.joinUrl];
+  let saved = null;
+  try { saved = localStorage.getItem('quiz-buzzer-join'); } catch (e) {}
+  showJoin(urls.includes(saved) ? saved : urls[0], urls);
 });
 </script>
 </body>
