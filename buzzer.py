@@ -305,7 +305,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # on Windows this option would let a second copy of the app share the same port, so keep it off there
+    allow_reuse_address = os.name != "nt"
 
 
 VIRTUAL_IFACES = ("lo", "utun", "tun", "tap", "ppp", "ipsec", "bridge", "vmnet", "vnic", "vmenet",

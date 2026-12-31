@@ -55,7 +55,8 @@ jobs:
           Start-Sleep -Seconds 8
           $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8000/
           if ($r.Content -notmatch "buzz") { throw "phone page not served" }
-          Stop-Process -Id $p.Id -Force
+          taskkill /F /T /PID $p.Id   # the one-file app runs as two processes: stop both
+          Start-Sleep -Seconds 2
           # self-test: open the real app window, load the host screen in it, and close
           $t = Start-Process -FilePath dist\QuizBuzzer.exe -ArgumentList "--selftest","$PWD\selftest.txt" -PassThru
           if (-not $t.WaitForExit(120000)) { Stop-Process -Id $t.Id -Force; throw "self-test timed out" }
