@@ -456,10 +456,15 @@ def native_window(host_url, selftest=None):
     def run_selftest():
         result = "FAIL page did not load"
         try:
-            if window.events.loaded.wait(40):
-                time.sleep(2)
-                result = "OK %s | teams=%s" % (window.evaluate_js("document.title"),
-                                               window.evaluate_js("document.getElementById('count').textContent"))
+            window.events.loaded.wait(40)
+            deadline = time.time() + 40         # the first "loaded" can be a blank page: wait for the host screen
+            while time.time() < deadline:
+                title = window.evaluate_js("document.getElementById('count') ? document.title : ''")
+                if title:
+                    result = "OK %s | teams=%s" % (title, window.evaluate_js("document.getElementById('count').textContent"))
+                    break
+                result = "FAIL host screen not shown, page is %r" % (window.evaluate_js("location.href"),)
+                time.sleep(1)
         except Exception as e:
             result = "FAIL %r" % (e,)
         with open(selftest, "w", encoding="utf-8") as f:
@@ -490,7 +495,7 @@ def main():
     ip = ips[0]
     info["urls"] = ["http://%s:%d/" % (x, port) for x in ips]
     info["joinUrl"] = info["urls"][0]
-    host_url = "http://localhost:%d/host?key=%s" % (port, HOST_KEY)
+    host_url = "http://127.0.0.1:%d/host?key=%s" % (port, HOST_KEY)
     print("=" * 60)
     print(" Quiz Buzzer is running")
     print(" Teams join (same Wi-Fi):  " + info["joinUrl"])
